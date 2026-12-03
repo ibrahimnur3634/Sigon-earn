@@ -5,12 +5,10 @@ import {
     createUserWithEmailAndPassword,
     signInWithEmailAndPassword,
     signOut,
-    reload,
-    linkWithPhoneNumber,
-    RecaptchaVerifier,
     browserLocalPersistence,
     setPersistence,
     onAuthStateChanged,
+    updateProfile,
     sendPasswordResetEmail,
     verifyPasswordResetCode,
     confirmPasswordReset
@@ -49,6 +47,19 @@ export {
     confirmPasswordReset
 };
 
+export function normalizeUsername(username) {
+    if (typeof username !== "string") {
+        throw new Error("Enter a username between 2 and 32 characters.");
+    }
+
+    const normalizedUsername = username.trim().replace(/\s+/g, " ");
+    if (normalizedUsername.length < 2 || normalizedUsername.length > 32) {
+        throw new Error("Enter a username between 2 and 32 characters.");
+    }
+
+    return normalizedUsername;
+}
+
 export function getUserProfile(uid) {
     const profileRef = doc(db, "users", uid);
     return getDoc(profileRef).catch((error) => {
@@ -66,29 +77,11 @@ export function getUserProfile(uid) {
     });
 }
 
-export function normalizeKenyanPhoneNumber(phone) {
-    const digits = phone.replace(/[\s()-]/g, "");
-    let normalized = digits;
-
-    if (/^0[17]\d{8}$/.test(digits)) {
-        normalized = `+254${digits.slice(1)}`;
-    } else if (/^254[17]\d{8}$/.test(digits)) {
-        normalized = `+${digits}`;
-    }
-
-    if (!/^\+254[17]\d{8}$/.test(normalized)) {
-        throw new Error("Enter a valid Kenyan mobile number, such as +254712345678.");
-    }
-
-    return normalized;
-}
-
-function makeUserProfile(user, fullName, email, phoneNumber) {
+function makeUserProfile(user, username, email) {
     return {
         uid: user.uid,
-        fullName: fullName.trim(),
+        username,
         email: user.email || email,
-        phoneNumber,
         createdAt: serverTimestamp(),
         accountStatus: "registered",
         role: "user"
@@ -130,78 +123,8 @@ function firestoreErrorCode(error) {
     return code.startsWith("firestore/") ? code : `firestore/${code}`;
 }
 
-function appError(code, message) {
-    const error = new Error(message);
-    error.code = code;
-    return error;
-}
-
-async function getVerifiedAuthPhoneNumber(user, expectedPhoneNumber) {
-    await reload(user);
-    await user.getIdToken(true);
-    const token = await user.getIdTokenResult();
-    const phoneNumber = user.phoneNumber;
-
-    if (!phoneNumber || token.claims.phone_number !== phoneNumber) {
-        throw appError(
-            "app/phone-not-linked",
-            "Link and verify a phone number with Firebase Authentication before saving your profile."
-        );
-    }
-
-    const normalizedPhoneNumber = normalizeKenyanPhoneNumber(phoneNumber);
-    if (expectedPhoneNumber && normalizedPhoneNumber !== expectedPhoneNumber) {
-        throw appError(
-            "app/verified-phone-mismatch",
-            "Use the phone number already verified with Firebase Authentication."
-        );
-    }
-
-    return normalizedPhoneNumber;
-}
-
-export async function requestProfilePhoneVerification(phone, recaptchaContainerId) {
-    const user = auth.currentUser;
-    if (!user) {
-        throw appError("app/not-authenticated", "Sign in before verifying a phone number.");
-    }
-
-    const phoneNumber = normalizeKenyanPhoneNumber(phone);
-    if (user.phoneNumber) {
-        await getVerifiedAuthPhoneNumber(user, phoneNumber);
-        return { alreadyVerified: true, phoneNumber };
-    }
-
-    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {});
-    try {
-        const confirmationResult = await linkWithPhoneNumber(user, phoneNumber, verifier);
-        verifier.clear();
-        return { alreadyVerified: false, confirmationResult, phoneNumber, uid: user.uid };
-    } catch (error) {
-        verifier.clear();
-        throw error;
-    }
-}
-
-export async function confirmProfilePhoneVerification(challenge, verificationCode) {
-    const user = auth.currentUser;
-    if (!user || !challenge || challenge.uid !== user.uid || challenge.alreadyVerified) {
-        throw appError("app/invalid-phone-verification", "Start phone verification again.");
-    }
-    if (!/^\d{6}$/.test(verificationCode.trim())) {
-        throw appError("app/invalid-verification-code", "Enter the six-digit verification code.");
-    }
-
-    const result = await challenge.confirmationResult.confirm(verificationCode.trim());
-    await getVerifiedAuthPhoneNumber(
-        result.user,
-        challenge.phoneNumber
-    );
-    return result.user;
-}
-
-async function ensureUserProfile(user, fullName, email) {
-    const phoneNumber = await getVerifiedAuthPhoneNumber(user);
+async function ensureUserProfile(user, username, email) {
+    let savedUsername = username;
     const profileRef = doc(db, "users", user.uid);
     try {
         await runTransaction(db, async (transaction) => {
@@ -209,29 +132,24 @@ async function ensureUserProfile(user, fullName, email) {
             if (!existingProfile.exists()) {
                 transaction.set(
                     profileRef,
-                    makeUserProfile(user, fullName, email, phoneNumber)
+                    makeUserProfile(user, username, email)
                 );
                 return;
             }
 
             const profile = existingProfile.data();
-            const hasValidPhoneNumber = typeof profile.phoneNumber === "string"
-                && /^\+254[17]\d{8}$/.test(profile.phoneNumber);
-            if (hasValidPhoneNumber && profile.phoneNumber !== phoneNumber) {
-                throw appError(
-                    "app/profile-phone-mismatch",
-                    "The saved profile phone does not match the verified Firebase phone. Contact support before changing it."
-                );
-            }
-            const missingFields = {};
-            if (!hasValidPhoneNumber) {
-                missingFields.phoneNumber = phoneNumber;
-            }
-            if (!Object.prototype.hasOwnProperty.call(profile, "role")) {
-                missingFields.role = "user";
-            }
-            if (Object.keys(missingFields).length > 0) {
-                transaction.update(profileRef, missingFields);
+            if (typeof profile.username === "string"
+                && profile.username.trim().length >= 2
+                && profile.username.trim().length <= 32) {
+                savedUsername = profile.username.trim();
+            } else {
+                const legacyUsername = typeof profile.fullName === "string"
+                    ? profile.fullName.trim()
+                    : "";
+                savedUsername = legacyUsername.length >= 2 && legacyUsername.length <= 32
+                    ? legacyUsername
+                    : username;
+                transaction.update(profileRef, { username: savedUsername });
             }
         });
     } catch (error) {
@@ -240,83 +158,38 @@ async function ensureUserProfile(user, fullName, email) {
         }
         throw profileSaveError(error);
     }
+
+    if (user.displayName !== savedUsername) {
+        await updateProfile(user, { displayName: savedUsername });
+    }
+    return savedUsername;
 }
 
-export async function recoverUserProfile(fullName, email) {
+export async function recoverUserProfile(username, email) {
     const user = auth.currentUser;
     const normalizedEmail = email.trim().toLowerCase();
     if (!user || user.email?.toLowerCase() !== normalizedEmail) {
         throw new Error("Sign in with the account email before recovering its profile.");
     }
 
-    await ensureUserProfile(user, fullName, normalizedEmail);
+    const normalizedUsername = normalizeUsername(username);
+    await ensureUserProfile(user, normalizedUsername, normalizedEmail);
     return user;
 }
 
-export async function registerUser(fullName, email, phone, password) {
+export async function registerUser(username, email, password) {
+    const normalizedUsername = normalizeUsername(username);
     const normalizedEmail = email.trim().toLowerCase();
-    const normalizedPhone = normalizeKenyanPhoneNumber(phone);
-
     await setPersistence(auth, browserLocalPersistence);
 
-    let user;
-    let isNewAccount = false;
-    try {
-        ({ user } = await createUserWithEmailAndPassword(
-            auth,
-            normalizedEmail,
-            password
-        ));
-        isNewAccount = true;
-    } catch (error) {
-        if (error.code !== "auth/email-already-in-use") {
-            throw error;
-        }
-
-        // Existing accounts may only use registration to recover a missing profile.
-        try {
-            ({ user } = await signInWithEmailAndPassword(
-                auth,
-                normalizedEmail,
-                password
-            ));
-        } catch (signInError) {
-            if (signInError.code === "auth/invalid-credential"
-                || signInError.code === "auth/wrong-password"
-                || signInError.code === "auth/user-not-found") {
-                const duplicateError = new Error(
-                    "An account already exists for this email. Sign in with its password or reset that password.",
-                    { cause: signInError }
-                );
-                duplicateError.code = "auth/email-already-in-use";
-                throw duplicateError;
-            }
-            throw signInError;
-        }
-
-        let existingProfile;
-        try {
-            existingProfile = await getUserProfile(user.uid);
-        } catch (profileError) {
-            throw profileReadError(profileError);
-        }
-        if (existingProfile.exists()) {
-            await signOut(auth);
-            const duplicateError = new Error(
-                "An account already exists for this email. Please log in instead."
-            );
-            duplicateError.code = "auth/email-already-in-use";
-            throw duplicateError;
-        }
-    }
-
-    if (!isNewAccount) {
-        await getVerifiedAuthPhoneNumber(user, normalizedPhone);
-        await ensureUserProfile(user, fullName, normalizedEmail);
-        return { user, profileReady: true };
-    }
-
-    return { user, profileReady: false };
+    const { user } = await createUserWithEmailAndPassword(
+        auth,
+        normalizedEmail,
+        password
+    );
+    await updateProfile(user, { displayName: normalizedUsername });
+    await ensureUserProfile(user, normalizedUsername, normalizedEmail);
+    return user;
 }
 
 export async function loginUser(email, password) {
@@ -336,18 +209,6 @@ export async function loginUser(email, password) {
         throw error;
     }
 
-    try {
-        await reload(user);
-        await user.getIdToken(true);
-    } catch (error) {
-        console.error("Refreshing the authenticated user session failed.", {
-            firebaseCode: error.code || "unknown",
-            stage: "session-refresh"
-        });
-        await signOut(auth);
-        throw error;
-    }
-
     let profile;
     try {
         profile = await getUserProfile(user.uid);
@@ -359,22 +220,33 @@ export async function loginUser(email, password) {
         throw profileReadError(error);
     }
 
-    if (!profile.exists()) {
+    if (profile.exists()) {
+        const profileUsername = profile.data().username;
+        if (typeof profileUsername === "string" && profileUsername.trim()) {
+            if (user.displayName !== profileUsername.trim()) {
+                await updateProfile(user, { displayName: profileUsername.trim() });
+            }
+        } else if (typeof profile.data().fullName === "string"
+            && profile.data().fullName.trim().length >= 2
+            && profile.data().fullName.trim().length <= 32) {
+            await ensureUserProfile(
+                user,
+                normalizeUsername(profile.data().fullName),
+                user.email || email.trim().toLowerCase()
+            );
+        }
+    } else {
         console.warn("Authenticated account has no Firestore user profile.", {
             firebaseCode: "app/missing-user-profile",
             stage: "profile-read",
             outcome: "not-found"
         });
-        const fullName = user.displayName?.trim() || "";
-        const phoneNumber = typeof user.phoneNumber === "string"
-            && /^\+254[17]\d{8}$/.test(user.phoneNumber)
-            ? user.phoneNumber
-            : "";
+        const username = user.displayName?.trim() || "";
 
-        if (fullName.length >= 2 && fullName.length <= 100 && phoneNumber) {
+        if (username.length >= 2 && username.length <= 32) {
             await ensureUserProfile(
                 user,
-                fullName,
+                normalizeUsername(username),
                 user.email || email.trim().toLowerCase()
             );
         } else {

@@ -55,9 +55,10 @@ async function loadAccount(user) {
     }
 
     const profile = snapshot.data();
-    byId("userName").textContent = profile.fullName || user.displayName || "User";
+    const username = profile.username || profile.fullName || user.displayName || "User";
+    byId("userName").textContent = username;
+    byId("userUsername").textContent = username;
     byId("accountEmail").textContent = profile.email || user.email || "Not available";
-    byId("phoneNumber").textContent = profile.phoneNumber || profile.phone || user.phoneNumber || "Not provided";
     byId("emailVerification").textContent = user.emailVerified ? "Verified" : "Not verified";
     byId("accountStatus").textContent = profile.accountStatus || "Registered";
     return true;
@@ -646,7 +647,7 @@ function renderAdminUsers(users) {
     }
     for (const user of users) {
         list.append(makeElement("p", "admin-answer",
-            `${user.fullName || "Unnamed"} · ${user.email} · ${user.phone} · ${user.accountStatus}`));
+            `${user.username || "Unnamed"} · ${user.email} · ${user.accountStatus}`));
     }
 }
 

@@ -13,27 +13,19 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
-    function validPhone(phone) {
-      return phone is string && phone.matches('^\\+254[17][0-9]{8}$');
+    function validUsername(username) {
+      return username is string
+        && username.size() >= 2
+        && username.size() <= 32
+        && username.matches('.*\\S.*');
     }
 
     function validUserProfileUpdate(userId) {
       let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
       return ownsUser(userId)
-        && changedKeys.hasOnly(['fullName', 'phoneNumber', 'updatedAt', 'role'])
-        && (!changedKeys.hasAny(['role'])
-          || (!resource.data.keys().hasAny(['role'])
-            && request.resource.data.role == 'user'))
-        && (!changedKeys.hasAny(['fullName'])
-          || (request.resource.data.fullName is string
-            && request.resource.data.fullName.size() >= 2
-            && request.resource.data.fullName.size() <= 100))
-        && (!changedKeys.hasAny(['phoneNumber'])
-          || ((!resource.data.keys().hasAny(['phoneNumber'])
-              || !validPhone(resource.data.phoneNumber))
-            && request.resource.data.keys().hasAny(['phoneNumber'])
-            && validPhone(request.resource.data.phoneNumber)
-            && request.auth.token.get('phone_number', '') == request.resource.data.phoneNumber))
+        && changedKeys.hasOnly(['username', 'updatedAt'])
+        && (!changedKeys.hasAny(['username'])
+          || validUsername(request.resource.data.username))
         && (!changedKeys.hasAny(['updatedAt'])
           || (request.resource.data.keys().hasAny(['updatedAt'])
             && request.resource.data.updatedAt == request.time));
@@ -54,29 +46,23 @@ service cloud.firestore {
       allow create: if ownsUser(userId)
         && request.resource.data.keys().hasOnly([
           'uid',
-          'fullName',
+          'username',
           'email',
-          'phoneNumber',
           'createdAt',
           'accountStatus',
           'role'
         ])
         && request.resource.data.keys().hasAll([
           'uid',
-          'fullName',
+          'username',
           'email',
-          'phoneNumber',
           'createdAt',
           'accountStatus',
           'role'
         ])
         && request.resource.data.uid == userId
-        && request.resource.data.fullName is string
-        && request.resource.data.fullName.size() >= 2
-        && request.resource.data.fullName.size() <= 100
+        && validUsername(request.resource.data.username)
         && request.resource.data.email == request.auth.token.email
-        && validPhone(request.resource.data.phoneNumber)
-        && request.auth.token.get('phone_number', '') == request.resource.data.phoneNumber
         && request.resource.data.accountStatus == 'registered'
         && request.resource.data.role == 'user'
         && request.resource.data.createdAt == request.time;

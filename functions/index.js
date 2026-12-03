@@ -485,9 +485,8 @@ exports.adminDashboard = onCall(async (request) => {
     return {
         users: users.docs.map((document) => ({
             uid: document.id,
-            fullName: document.get("fullName") || "",
+            username: document.get("username") || document.get("fullName") || "",
             email: document.get("email") || "",
-            phone: document.get("phoneNumber") || document.get("phone") || "",
             accountStatus: document.get("accountStatus") || "registered"
         })),
         pendingSubmissions: pending.docs.map(cleanSubmission),
