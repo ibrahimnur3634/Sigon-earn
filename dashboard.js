@@ -1,5 +1,12 @@
 import { auth, db, logoutUser, onAuthStateChanged } from "./firebase.js";
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-firestore.js";
+import {
+    collection,
+    doc,
+    getDoc,
+    getDocs,
+    query,
+    where
+} from "https://www.gstatic.com/firebasejs/12.5.0/firebase-firestore.js";
 import {
     adminDashboard,
     adminDeactivateSurvey,
@@ -129,6 +136,152 @@ function renderSurveyDashboard(data) {
         for (const survey of data.surveys) list.append(renderSurveyCard(survey));
     }
     renderSurveyHistory(data.submissions);
+}
+
+function validHttpsUrl(value) {
+    try {
+        return new URL(value).protocol === "https:";
+    } catch {
+        return false;
+    }
+}
+
+function renderOpportunityCard(opportunity, kind) {
+    const card = makeElement("article", "opportunity-card");
+    const logo = makeElement("div", "opportunity-logo", opportunity.logoText || opportunity.title);
+    logo.setAttribute("aria-label", `${opportunity.title} logo`);
+    const content = makeElement("div", "");
+    content.append(
+        makeElement("span", "badge", opportunity.external ? "External platform" : "SIGON EARN task"),
+        makeElement("h3", "", opportunity.title),
+        makeElement("p", "", opportunity.description),
+        makeElement("p", "", `Country availability: ${opportunity.countryAvailability}`)
+    );
+
+    const reward = opportunity.rewardInfo;
+    if (reward?.verified === true && typeof reward.label === "string"
+        && reward.label.trim() && validHttpsUrl(reward.sourceUrl)) {
+        const rewardText = makeElement("p", "", `Verified reward information: ${reward.label}`);
+        const source = document.createElement("a");
+        source.href = reward.sourceUrl;
+        source.target = "_blank";
+        source.rel = "noopener noreferrer";
+        source.textContent = "Reward source";
+        rewardText.append(" ", source);
+        content.append(rewardText);
+    }
+
+    if (validHttpsUrl(opportunity.platformUrl)) {
+        const link = document.createElement("a");
+        link.href = opportunity.platformUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = kind === "survey" ? "Start Survey" : "View Task";
+        content.append(link);
+    }
+
+    card.append(logo, content);
+    return card;
+}
+
+function validateOpportunityList(items, kind) {
+    if (!Array.isArray(items)) {
+        throw new Error(`The ${kind} list in earning-opportunities.json must be an array.`);
+    }
+    for (const item of items) {
+        if (!item || typeof item.id !== "string" || typeof item.title !== "string"
+            || typeof item.description !== "string"
+            || typeof item.countryAvailability !== "string"
+            || typeof item.active !== "boolean"
+            || (item.platformUrl && !validHttpsUrl(item.platformUrl))
+            || (kind === "survey" && (!item.external || !validHttpsUrl(item.platformUrl)))) {
+            throw new Error(`An entry in the ${kind} list in earning-opportunities.json is invalid.`);
+        }
+    }
+    return items.filter((item) => item.active);
+}
+
+async function loadOpportunityCatalog() {
+    const surveyList = byId("externalSurveyList");
+    const taskList = byId("availableTaskList");
+    try {
+        const response = await fetch("./earning-opportunities.json", { cache: "no-store" });
+        if (!response.ok) {
+            throw new Error(`The opportunity catalog could not be loaded (HTTP ${response.status}).`);
+        }
+        const catalog = await response.json();
+        const surveys = validateOpportunityList(catalog.surveys, "survey");
+        const tasks = validateOpportunityList(catalog.tasks, "task");
+
+        surveyList.replaceChildren();
+        if (!surveys.length) {
+            surveyList.append(makeElement("p", "survey-notice", "No external surveys are currently listed."));
+        } else {
+            for (const survey of surveys) surveyList.append(renderOpportunityCard(survey, "survey"));
+        }
+
+        taskList.replaceChildren();
+        if (!tasks.length) {
+            taskList.append(makeElement("p", "survey-notice", "There are no internal tasks available right now."));
+        } else {
+            for (const task of tasks) taskList.append(renderOpportunityCard(task, "task"));
+        }
+    } catch (error) {
+        console.error("Loading the opportunities catalog failed.", error);
+        surveyList.textContent = `Unable to load external surveys: ${readableError(error)}`;
+        taskList.textContent = `Unable to load available tasks: ${readableError(error)}`;
+    }
+}
+
+function renderTransactionHistory(documents) {
+    const list = byId("transactionHistory");
+    list.replaceChildren();
+    if (!documents.length) {
+        list.append(makeElement("p", "survey-notice", "No transactions are recorded for your account."));
+        return;
+    }
+
+    const transactions = documents.map((document) => ({ id: document.id, ...document.data() }));
+    transactions.sort((first, second) => {
+        const firstDate = first.createdAt?.toDate?.()?.getTime?.() || 0;
+        const secondDate = second.createdAt?.toDate?.()?.getTime?.() || 0;
+        return secondDate - firstDate;
+    });
+
+    for (const transaction of transactions) {
+        const item = makeElement("article", "history-item");
+        const description = [transaction.type, transaction.provider, transaction.status]
+            .filter((value) => typeof value === "string" && value.trim()).join(" · ");
+        item.append(
+            makeElement("h3", "", description || "Transaction"),
+            makeElement("p", "", `Reference: ${transaction.id}`)
+        );
+        if (Number.isFinite(transaction.amountCents)) {
+            item.append(makeElement("p", "", `Amount: ${money(transaction.amountCents)}`));
+        }
+        const createdAt = transaction.createdAt?.toDate?.();
+        if (createdAt instanceof Date && !Number.isNaN(createdAt.getTime())) {
+            item.append(makeElement("p", "", `Date: ${createdAt.toLocaleString()}`));
+        }
+        list.append(item);
+    }
+}
+
+async function loadTransactionHistory(user) {
+    const list = byId("transactionHistory");
+    try {
+        const result = await getDocs(query(
+            collection(db, "transactions"),
+            where("userId", "==", user.uid)
+        ));
+        renderTransactionHistory(result.docs);
+    } catch (error) {
+        console.error("Loading the user's transaction history failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "transaction-history-read"
+        });
+        list.textContent = `Unable to load transaction history: ${readableError(error)}`;
+    }
 }
 
 function questionLabel(question) {
@@ -579,7 +732,11 @@ onAuthStateChanged(auth, async (user) => {
     try {
         await user.reload();
         if (!await loadAccount(user)) return;
-        await loadSurveyData();
+        await Promise.all([
+            loadSurveyData(),
+            loadOpportunityCatalog(),
+            loadTransactionHistory(user)
+        ]);
         const token = await user.getIdTokenResult(true);
         isAdmin = token.claims.admin === true;
         if (isAdmin) {

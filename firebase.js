@@ -90,6 +90,16 @@ function profileSaveError(error) {
     return wrappedError;
 }
 
+function profileReadError(error) {
+    const wrappedError = new Error(
+        "Firebase Authentication succeeded, but the Firestore user profile could not be checked.",
+        { cause: error }
+    );
+    wrappedError.code = firestoreErrorCode(error);
+    wrappedError.registrationStage = "profile";
+    return wrappedError;
+}
+
 function firestoreErrorCode(error) {
     const code = error.code || "unknown";
     return code.startsWith("firestore/") ? code : `firestore/${code}`;
@@ -159,6 +169,7 @@ export async function registerUser(fullName, email, phone, password) {
             throw error;
         }
 
+        // Existing accounts may only use registration to recover a missing profile.
         try {
             ({ user } = await signInWithEmailAndPassword(
                 auth,
@@ -177,6 +188,21 @@ export async function registerUser(fullName, email, phone, password) {
                 throw duplicateError;
             }
             throw signInError;
+        }
+
+        let existingProfile;
+        try {
+            existingProfile = await getUserProfile(user.uid);
+        } catch (profileError) {
+            throw profileReadError(profileError);
+        }
+        if (existingProfile.exists()) {
+            await signOut(auth);
+            const duplicateError = new Error(
+                "An account already exists for this email. Please log in instead."
+            );
+            duplicateError.code = "auth/email-already-in-use";
+            throw duplicateError;
         }
     }
 

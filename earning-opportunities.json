@@ -1,0 +1,35 @@
+{
+  "surveys": [
+    {
+      "id": "geopoll",
+      "title": "GeoPoll",
+      "description": "Join GeoPoll's community to learn about current research opportunities.",
+      "countryAvailability": "Availability varies by country and opportunity. Confirm eligibility on GeoPoll.",
+      "platformUrl": "https://www.geopoll.com/community/",
+      "logoText": "GeoPoll",
+      "external": true,
+      "active": true
+    },
+    {
+      "id": "triaba-kenya",
+      "title": "Triaba Kenya",
+      "description": "Register with Triaba Kenya to check for surveys currently open to your profile.",
+      "countryAvailability": "Kenya",
+      "platformUrl": "https://www.triaba.com/ke/Join",
+      "logoText": "TRIABA",
+      "external": true,
+      "active": true
+    },
+    {
+      "id": "toluna",
+      "title": "Toluna",
+      "description": "Visit Toluna to check survey availability for your country and profile.",
+      "countryAvailability": "Availability varies by country. Confirm eligibility on Toluna.",
+      "platformUrl": "https://www.toluna.com/",
+      "logoText": "toluna",
+      "external": true,
+      "active": true
+    }
+  ],
+  "tasks": []
+}
