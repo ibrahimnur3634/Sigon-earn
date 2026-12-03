@@ -47,6 +47,9 @@
         </form>
 
         <p id="message" role="status" aria-live="polite"></p>
+        <p class="login-link" id="repairProfileLink" hidden>
+            <a href="register.html">Repair your account profile</a>
+        </p>
 
         <p class="login-link">
             <a href="forgot-password.html">Forgot Password?</a>
@@ -118,8 +121,21 @@ form.addEventListener("submit", async (e) => {
         window.location.href = "dashboard.html";
 
     } catch (error) {
+        console.error("Login failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: error.code === "app/missing-user-profile"
+                || error.code?.startsWith("firestore/")
+                ? "profile-read"
+                : "authentication"
+        });
         message.textContent = getLoginErrorMessage(error);
         message.className = "message-error";
+        const repairProfileLink = document.getElementById("repairProfileLink");
+        repairProfileLink.hidden = error.code !== "app/missing-user-profile";
+        if (!repairProfileLink.hidden) {
+            repairProfileLink.querySelector("a").href =
+                `register.html?email=${encodeURIComponent(email)}`;
+        }
 
     } finally {
 

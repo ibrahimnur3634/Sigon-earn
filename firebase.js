@@ -185,18 +185,30 @@ export async function registerUser(fullName, email, phone, password) {
 }
 
 export async function loginUser(email, password) {
-    await setPersistence(auth, browserLocalPersistence);
-
-    const { user } = await signInWithEmailAndPassword(
-        auth,
-        email.trim().toLowerCase(),
-        password
-    );
+    let user;
+    try {
+        await setPersistence(auth, browserLocalPersistence);
+        ({ user } = await signInWithEmailAndPassword(
+            auth,
+            email.trim().toLowerCase(),
+            password
+        ));
+    } catch (error) {
+        console.error("Firebase Authentication sign-in failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "authentication"
+        });
+        throw error;
+    }
 
     try {
         await reload(user);
         await user.getIdToken(true);
     } catch (error) {
+        console.error("Refreshing the authenticated user session failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "session-refresh"
+        });
         await signOut(auth);
         throw error;
     }
@@ -205,6 +217,10 @@ export async function loginUser(email, password) {
     try {
         profile = await getUserProfile(user.uid);
     } catch (error) {
+        console.error("Loading the authenticated user's Firestore profile failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "profile-read"
+        });
         await signOut(auth);
         const profileError = new Error(
             "Unable to load your account profile. Check Firestore access and try again.",
@@ -215,6 +231,11 @@ export async function loginUser(email, password) {
     }
 
     if (!profile.exists()) {
+        console.warn("Authenticated account has no Firestore user profile.", {
+            firebaseCode: "app/missing-user-profile",
+            stage: "profile-read",
+            outcome: "not-found"
+        });
         await signOut(auth);
         const missingProfileError = new Error(
             "Your account is signed in, but its profile is missing. Open registration and submit your details with the same email and password to repair it."

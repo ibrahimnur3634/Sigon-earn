@@ -83,6 +83,11 @@ const message = document.getElementById("message");
 const registerButton = document.getElementById("registerBtn");
 let registrationInProgress = false;
 
+const requestedEmail = new URLSearchParams(window.location.search).get("email");
+if (requestedEmail) {
+    document.getElementById("email").value = requestedEmail;
+}
+
 function getRegistrationErrorMessage(error) {
     if (error.registrationStage === "profile" || error.code?.startsWith("firestore/")) {
         if (error.code === "firestore/permission-denied") {
@@ -133,7 +138,7 @@ function logRegistrationError(error) {
     if (error.registrationStage === "profile" || error.code?.startsWith("firestore/")) {
         console.error("Registration profile operation failed.", {
             firebaseCode: error.code,
-            details: error.cause?.message || error.message
+            stage: "profile-write"
         });
     } else {
         console.error("Registration failed.", { firebaseCode: error.code || "unknown" });
