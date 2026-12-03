@@ -6,6 +6,8 @@ import {
     signInWithEmailAndPassword,
     signOut,
     reload,
+    linkWithPhoneNumber,
+    RecaptchaVerifier,
     browserLocalPersistence,
     setPersistence,
     onAuthStateChanged,
@@ -48,7 +50,20 @@ export {
 };
 
 export function getUserProfile(uid) {
-    return getDoc(doc(db, "users", uid));
+    const profileRef = doc(db, "users", uid);
+    return getDoc(profileRef).catch((error) => {
+        const authUid = auth.currentUser?.uid || null;
+        console.error("Firestore profile read failed.", {
+            projectId: firebaseConfig.projectId,
+            firebaseCode: error.code || "unknown",
+            authenticated: authUid !== null,
+            requestedUidMatchesAuthUid: authUid === uid,
+            profilePathMatchesRequestedUid: profileRef.path === `users/${uid}`,
+            profilePathMatchesAuthUid: authUid !== null
+                && profileRef.path === `users/${authUid}`
+        });
+        throw error;
+    });
 }
 
 export function normalizeKenyanPhoneNumber(phone) {
@@ -87,6 +102,7 @@ function profileSaveError(error) {
     );
     wrappedError.code = firestoreErrorCode(error);
     wrappedError.registrationStage = "profile";
+    wrappedError.profileOperation = "transaction";
     return wrappedError;
 }
 
@@ -97,6 +113,7 @@ function profileReadError(error) {
     );
     wrappedError.code = firestoreErrorCode(error);
     wrappedError.registrationStage = "profile";
+    wrappedError.profileOperation = "read";
     return wrappedError;
 }
 
@@ -113,7 +130,78 @@ function firestoreErrorCode(error) {
     return code.startsWith("firestore/") ? code : `firestore/${code}`;
 }
 
-async function ensureUserProfile(user, fullName, email, phoneNumber) {
+function appError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+}
+
+async function getVerifiedAuthPhoneNumber(user, expectedPhoneNumber) {
+    await reload(user);
+    await user.getIdToken(true);
+    const token = await user.getIdTokenResult();
+    const phoneNumber = user.phoneNumber;
+
+    if (!phoneNumber || token.claims.phone_number !== phoneNumber) {
+        throw appError(
+            "app/phone-not-linked",
+            "Link and verify a phone number with Firebase Authentication before saving your profile."
+        );
+    }
+
+    const normalizedPhoneNumber = normalizeKenyanPhoneNumber(phoneNumber);
+    if (expectedPhoneNumber && normalizedPhoneNumber !== expectedPhoneNumber) {
+        throw appError(
+            "app/verified-phone-mismatch",
+            "Use the phone number already verified with Firebase Authentication."
+        );
+    }
+
+    return normalizedPhoneNumber;
+}
+
+export async function requestProfilePhoneVerification(phone, recaptchaContainerId) {
+    const user = auth.currentUser;
+    if (!user) {
+        throw appError("app/not-authenticated", "Sign in before verifying a phone number.");
+    }
+
+    const phoneNumber = normalizeKenyanPhoneNumber(phone);
+    if (user.phoneNumber) {
+        await getVerifiedAuthPhoneNumber(user, phoneNumber);
+        return { alreadyVerified: true, phoneNumber };
+    }
+
+    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {});
+    try {
+        const confirmationResult = await linkWithPhoneNumber(user, phoneNumber, verifier);
+        verifier.clear();
+        return { alreadyVerified: false, confirmationResult, phoneNumber, uid: user.uid };
+    } catch (error) {
+        verifier.clear();
+        throw error;
+    }
+}
+
+export async function confirmProfilePhoneVerification(challenge, verificationCode) {
+    const user = auth.currentUser;
+    if (!user || !challenge || challenge.uid !== user.uid || challenge.alreadyVerified) {
+        throw appError("app/invalid-phone-verification", "Start phone verification again.");
+    }
+    if (!/^\d{6}$/.test(verificationCode.trim())) {
+        throw appError("app/invalid-verification-code", "Enter the six-digit verification code.");
+    }
+
+    const result = await challenge.confirmationResult.confirm(verificationCode.trim());
+    await getVerifiedAuthPhoneNumber(
+        result.user,
+        challenge.phoneNumber
+    );
+    return result.user;
+}
+
+async function ensureUserProfile(user, fullName, email) {
+    const phoneNumber = await getVerifiedAuthPhoneNumber(user);
     const profileRef = doc(db, "users", user.uid);
     try {
         await runTransaction(db, async (transaction) => {
@@ -127,8 +215,16 @@ async function ensureUserProfile(user, fullName, email, phoneNumber) {
             }
 
             const profile = existingProfile.data();
+            const hasValidPhoneNumber = typeof profile.phoneNumber === "string"
+                && /^\+254[17]\d{8}$/.test(profile.phoneNumber);
+            if (hasValidPhoneNumber && profile.phoneNumber !== phoneNumber) {
+                throw appError(
+                    "app/profile-phone-mismatch",
+                    "The saved profile phone does not match the verified Firebase phone. Contact support before changing it."
+                );
+            }
             const missingFields = {};
-            if (!Object.prototype.hasOwnProperty.call(profile, "phoneNumber")) {
+            if (!hasValidPhoneNumber) {
                 missingFields.phoneNumber = phoneNumber;
             }
             if (!Object.prototype.hasOwnProperty.call(profile, "role")) {
@@ -139,23 +235,21 @@ async function ensureUserProfile(user, fullName, email, phoneNumber) {
             }
         });
     } catch (error) {
+        if (error.code?.startsWith("app/")) {
+            throw error;
+        }
         throw profileSaveError(error);
     }
 }
 
-export async function recoverUserProfile(fullName, email, phone) {
+export async function recoverUserProfile(fullName, email) {
     const user = auth.currentUser;
     const normalizedEmail = email.trim().toLowerCase();
     if (!user || user.email?.toLowerCase() !== normalizedEmail) {
         throw new Error("Sign in with the account email before recovering its profile.");
     }
 
-    await ensureUserProfile(
-        user,
-        fullName,
-        normalizedEmail,
-        normalizeKenyanPhoneNumber(phone)
-    );
+    await ensureUserProfile(user, fullName, normalizedEmail);
     return user;
 }
 
@@ -166,12 +260,14 @@ export async function registerUser(fullName, email, phone, password) {
     await setPersistence(auth, browserLocalPersistence);
 
     let user;
+    let isNewAccount = false;
     try {
         ({ user } = await createUserWithEmailAndPassword(
             auth,
             normalizedEmail,
             password
         ));
+        isNewAccount = true;
     } catch (error) {
         if (error.code !== "auth/email-already-in-use") {
             throw error;
@@ -214,8 +310,13 @@ export async function registerUser(fullName, email, phone, password) {
         }
     }
 
-    await ensureUserProfile(user, fullName, normalizedEmail, normalizedPhone);
-    return user;
+    if (!isNewAccount) {
+        await getVerifiedAuthPhoneNumber(user, normalizedPhone);
+        await ensureUserProfile(user, fullName, normalizedEmail);
+        return { user, profileReady: true };
+    }
+
+    return { user, profileReady: false };
 }
 
 export async function loginUser(email, password) {
@@ -274,8 +375,7 @@ export async function loginUser(email, password) {
             await ensureUserProfile(
                 user,
                 fullName,
-                user.email || email.trim().toLowerCase(),
-                phoneNumber
+                user.email || email.trim().toLowerCase()
             );
         } else {
             throw missingUserProfileError();

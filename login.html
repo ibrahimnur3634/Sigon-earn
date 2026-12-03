@@ -56,8 +56,7 @@
                 <label for="recoveryFullName">Full Name</label>
                 <input type="text" id="recoveryFullName" autocomplete="name" maxlength="100" required>
 
-                <label for="recoveryPhone">Phone Number</label>
-                <input type="tel" id="recoveryPhone" placeholder="+2547XXXXXXXX" autocomplete="tel" inputmode="tel" required>
+                <p>Verified Firebase phone: <strong id="recoveryPhone"></strong></p>
 
                 <button type="submit" id="recoverProfileBtn">Repair Profile and Continue</button>
             </form>
@@ -96,7 +95,6 @@ const form = document.getElementById("loginForm");
 const recoverySection = document.getElementById("profileRecoverySection");
 const recoveryForm = document.getElementById("profileRecoveryForm");
 const recoveryName = document.getElementById("recoveryFullName");
-const recoveryPhone = document.getElementById("recoveryPhone");
 const recoveryButton = document.getElementById("recoverProfileBtn");
 const loginLinks = document.getElementById("loginLinks");
 attachPasswordToggles(form);
@@ -115,13 +113,20 @@ function getLoginErrorMessage(error) {
         "auth/operation-not-allowed": "Email and password sign-in is disabled in Firebase Authentication settings.",
         "auth/too-many-requests": "Too many attempts. Please wait and try again.",
         "auth/network-request-failed": "Network error. Check your connection and try again.",
-        "firestore/permission-denied": "You are authenticated, but Firestore denied profile access. Ask the administrator to check the deployed Firestore rules.",
         "firestore/not-found": "The Firestore database is missing. Create the project's Cloud Firestore database in Firebase Console.",
         "firestore/unavailable": "Network error while loading your profile. Check your connection and try again.",
         "firestore/failed-precondition": "Firestore is not ready to save this profile. Ask the administrator to check the database configuration.",
         "firestore/invalid-argument": "Firestore rejected the profile details. Check the name and Kenyan phone number.",
-        "app/missing-user-profile": "Your account is authenticated. Complete the profile details below to continue."
+        "app/missing-user-profile": "Your account is authenticated. Complete the profile details below to continue.",
+        "app/phone-not-linked": "Profile recovery requires a phone number already linked and verified with Firebase Authentication.",
+        "app/profile-phone-mismatch": "The saved profile phone differs from the verified Firebase phone. Contact support before changing it."
     };
+
+    if (error.code === "firestore/permission-denied") {
+        return error.profileOperation === "read"
+            ? "Firestore denied the profile read. The diagnostic log records whether the authenticated UID matches the requested users/{uid} path."
+            : "Firestore denied the profile transaction. The deployed rules may not yet match the profile write.";
+    }
 
     if (error.registrationStage === "profile" || error.code?.startsWith("firestore/")) {
         return messages[error.code]
@@ -136,11 +141,15 @@ function showProfileRecovery(user, error) {
     loginLinks.hidden = true;
     recoverySection.hidden = false;
     recoveryName.value = user.displayName || "";
-    recoveryPhone.value = user.phoneNumber || "";
+    document.getElementById("recoveryPhone").textContent =
+        user.phoneNumber || "No verified Firebase phone is linked";
+    recoveryButton.disabled = !user.phoneNumber;
     document.getElementById("profileRecoveryEmail").textContent = user.email || "Email unavailable";
     document.getElementById("profileRecoveryInstructions").textContent = error
         ? getLoginErrorMessage(error)
-        : "Your existing Firebase account is authenticated. Confirm or complete the details below to recreate its missing profile.";
+        : user.phoneNumber
+            ? "Your existing Firebase account is authenticated. Its already-verified Firebase phone will be used to recover the profile."
+            : "Your account has no phone linked in Firebase Authentication. Profile recovery is blocked until support verifies the account.";
     message.textContent = "";
     message.className = "";
     recoveryName.focus();
@@ -182,7 +191,8 @@ onAuthStateChanged(auth, async (user) => {
             code: error.code?.startsWith("firestore/")
                 ? error.code
                 : `firestore/${error.code || "unknown"}`,
-            registrationStage: "profile"
+            registrationStage: "profile",
+            profileOperation: error.profileOperation
         });
     }
 });
@@ -276,7 +286,7 @@ recoveryForm.addEventListener("submit", async (event) => {
     message.textContent = "Saving your profile to your existing Firebase UID...";
     message.className = "";
     try {
-        await recoverUserProfile(fullName, user.email, recoveryPhone.value.trim());
+        await recoverUserProfile(fullName, user.email);
         message.textContent = "Your profile is repaired. Redirecting to your dashboard...";
         message.className = "message-success";
         window.location.replace("dashboard.html");

@@ -1,8 +1,12 @@
-import { auth, db, logoutUser, onAuthStateChanged } from "./firebase.js";
+import {
+    auth,
+    db,
+    getUserProfile,
+    logoutUser,
+    onAuthStateChanged
+} from "./firebase.js";
 import {
     collection,
-    doc,
-    getDoc,
     getDocs,
     query,
     where
@@ -43,7 +47,7 @@ function setMessage(element, message, isError = false) {
 }
 
 async function loadAccount(user) {
-    const snapshot = await getDoc(doc(db, "users", user.uid));
+    const snapshot = await getUserProfile(user.uid);
     if (!snapshot.exists()) {
         await logoutUser();
         window.location.replace("login.html");

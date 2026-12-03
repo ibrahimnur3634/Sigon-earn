@@ -22,6 +22,9 @@
 
             <label for="phone">Phone Number</label>
             <input type="tel" id="phone" placeholder="+2547XXXXXXXX" autocomplete="tel" inputmode="tel" required>
+            <label for="phoneVerificationCode" id="phoneVerificationCodeLabel" hidden>SMS verification code</label>
+            <input type="text" id="phoneVerificationCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" hidden>
+            <div id="phoneVerificationRecaptcha"></div>
 
             <label for="password">Password</label>
             <div class="password-field">
@@ -47,6 +50,8 @@
             </div>
 
             <button type="submit" id="registerBtn">Create Account</button>
+            <button type="button" id="verifyPhoneBtn" hidden>Verify Phone and Finish</button>
+            <button type="button" id="resendPhoneBtn" hidden>Resend Verification Code</button>
             <button type="button" id="recoverProfileBtn" hidden>Repair My Account Profile</button>
         </form>
 
@@ -66,6 +71,8 @@ import {
     registerUser,
     normalizeKenyanPhoneNumber,
     onAuthStateChanged,
+    requestProfilePhoneVerification,
+    confirmProfilePhoneVerification,
     recoverUserProfile
 } from "./firebase.js";
 import {
@@ -81,7 +88,15 @@ attachPasswordToggles(form);
 passwordInput.addEventListener("input", () => updatePasswordRequirements(passwordInput, requirements));
 const message = document.getElementById("message");
 const registerButton = document.getElementById("registerBtn");
+const verifyPhoneButton = document.getElementById("verifyPhoneBtn");
+const resendPhoneButton = document.getElementById("resendPhoneBtn");
+const recoveryButton = document.getElementById("recoverProfileBtn");
+const phoneCodeInput = document.getElementById("phoneVerificationCode");
+const phoneCodeLabel = document.getElementById("phoneVerificationCodeLabel");
+const pendingPhoneVerificationKey = "sigon.pendingPhoneVerificationUid";
 let registrationInProgress = false;
+let phoneVerificationChallenge = null;
+let pendingProfileDetails = null;
 
 const requestedEmail = new URLSearchParams(window.location.search).get("email");
 if (requestedEmail) {
@@ -89,9 +104,16 @@ if (requestedEmail) {
 }
 
 function getRegistrationErrorMessage(error) {
+    if (error.code === "auth/operation-not-allowed"
+        && localStorage.getItem(pendingPhoneVerificationKey) === auth.currentUser?.uid) {
+        return "Phone verification is disabled in Firebase Authentication settings.";
+    }
+
     if (error.registrationStage === "profile" || error.code?.startsWith("firestore/")) {
         if (error.code === "firestore/permission-denied") {
-            return "Your account is signed in, but Firestore denied profile creation. The project administrator must deploy the updated firestore.rules permissions.";
+            return error.profileOperation === "read"
+                ? "Firestore denied the profile read. The diagnostic log records whether the authenticated UID matches the requested users/{uid} path."
+                : "Firestore denied the profile transaction. The deployed rules may not yet match the registration or recovery writes.";
         }
         if (error.code === "firestore/not-found"
             || error.code === "firestore/failed-precondition"
@@ -114,10 +136,50 @@ function getRegistrationErrorMessage(error) {
         "auth/operation-not-allowed": "Email and password registration is disabled in Firebase Authentication settings.",
         "auth/too-many-requests": "Too many attempts. Please wait and try again.",
         "auth/network-request-failed": "Network error. Check your connection and try again.",
-        "app/missing-user-profile": "Your account is signed in, but its profile is missing. Enter your name and phone number, then use profile repair."
+        "app/missing-user-profile": "Your account is signed in, but its profile is missing. Complete phone verification before profile repair.",
+        "app/phone-not-linked": "Profile recovery requires a phone number already linked and verified with Firebase Authentication.",
+        "app/verified-phone-mismatch": "Use the phone number already verified with Firebase Authentication.",
+        "app/profile-phone-mismatch": "The saved profile phone differs from the verified Firebase phone. Contact support before changing it.",
+        "app/invalid-verification-code": "Enter the six-digit SMS verification code.",
+        "auth/invalid-verification-code": "The SMS verification code is incorrect.",
+        "auth/code-expired": "The SMS verification code expired. Request a new code.",
+        "auth/too-many-requests": "Too many verification attempts. Wait and try again.",
+        "auth/quota-exceeded": "Firebase has reached its SMS verification quota. Try again later.",
+        "auth/captcha-check-failed": "Phone verification could not verify this browser. Reload and try again.",
+        "auth/credential-already-in-use": "This phone number is linked to another Firebase account. Sign in to that account or contact support.",
+        "auth/provider-already-linked": "A different phone number is already linked to this Firebase account."
     };
 
     return messages[error.code] || "Unable to complete registration. Please try again.";
+}
+
+function showPhoneVerificationStep(details, challenge) {
+    pendingProfileDetails = details;
+    phoneVerificationChallenge = challenge;
+    phoneCodeLabel.hidden = false;
+    phoneCodeInput.hidden = false;
+    verifyPhoneButton.hidden = false;
+    resendPhoneButton.hidden = false;
+    registerButton.hidden = true;
+    recoveryButton.hidden = true;
+    phoneCodeInput.focus();
+}
+
+async function startPendingRegistration(details) {
+    const challenge = await requestProfilePhoneVerification(
+        details.phone,
+        "phoneVerificationRecaptcha"
+    );
+    if (challenge.alreadyVerified) {
+        await recoverUserProfile(details.fullName, details.email);
+        localStorage.removeItem(pendingPhoneVerificationKey);
+        window.location.replace("dashboard.html");
+        return;
+    }
+
+    showPhoneVerificationStep(details, challenge);
+    message.textContent = "We sent a verification code to your phone. Enter it to finish creating your profile.";
+    message.className = "";
 }
 
 function getProfileDetails() {
@@ -153,24 +215,38 @@ onAuthStateChanged(auth, async (user) => {
     try {
         const profile = await getUserProfile(user.uid);
         if (profile.exists()) {
+            localStorage.removeItem(pendingPhoneVerificationKey);
             window.location.replace("dashboard.html");
             return;
         }
 
         document.getElementById("email").value = user.email || "";
-        message.textContent = "You are signed in, but your profile is incomplete. Enter your name and phone number, then repair your profile.";
+        document.getElementById("phone").value = user.phoneNumber || "";
+        const canResumeRegistration =
+            localStorage.getItem(pendingPhoneVerificationKey) === user.uid;
+        if (user.phoneNumber || canResumeRegistration) {
+            message.textContent = user.phoneNumber
+                ? "Your profile is incomplete. Recover it using the phone already verified with Firebase Authentication."
+                : "Finish your registration by verifying your phone number.";
+            recoveryButton.textContent = user.phoneNumber
+                ? "Repair My Account Profile"
+                : "Continue Phone Verification";
+            recoveryButton.hidden = false;
+        } else {
+            message.textContent = "Profile recovery requires a phone number already linked and verified with Firebase Authentication. Contact support to recover this account.";
+            recoveryButton.hidden = true;
+        }
         message.className = "message-error";
-        document.getElementById("recoverProfileBtn").hidden = false;
     } catch (error) {
         logRegistrationError(error);
         message.textContent = getRegistrationErrorMessage({
             code: error.code,
             cause: error,
-            registrationStage: "profile"
+            registrationStage: "profile",
+            profileOperation: error.profileOperation
         });
         message.className = "message-error";
-        document.getElementById("recoverProfileBtn").hidden =
-            error.code !== "firestore/permission-denied";
+        recoveryButton.hidden = true;
     }
 });
 
@@ -209,31 +285,50 @@ form.addEventListener("submit", async (event) => {
     message.className = "";
 
     try {
-        await registerUser(fullName, email, phone, password);
-        message.textContent = "Your account and profile are ready. Redirecting to your dashboard...";
-        window.location.replace("dashboard.html");
+        const result = await registerUser(fullName, email, phone, password);
+        if (result.profileReady) {
+            message.textContent = "Your account and profile are ready. Redirecting to your dashboard...";
+            window.location.replace("dashboard.html");
+            return;
+        }
+
+        pendingProfileDetails = { fullName, email, phone };
+        localStorage.setItem(pendingPhoneVerificationKey, result.user.uid);
+        await startPendingRegistration(pendingProfileDetails);
     } catch (error) {
         logRegistrationError(error);
         message.textContent = getRegistrationErrorMessage(error);
         message.className = "message-error";
-        document.getElementById("recoverProfileBtn").hidden =
-            error.registrationStage !== "profile";
+        recoveryButton.hidden = error.registrationStage !== "profile"
+            && localStorage.getItem(pendingPhoneVerificationKey) !== auth.currentUser?.uid;
     } finally {
         registrationInProgress = false;
         registerButton.disabled = false;
     }
 });
 
-document.getElementById("recoverProfileBtn").addEventListener("click", async () => {
-    const recoverButton = document.getElementById("recoverProfileBtn");
+verifyPhoneButton.addEventListener("click", async () => {
+    if (!phoneVerificationChallenge || !pendingProfileDetails) {
+        message.textContent = "Request a new verification code before continuing.";
+        message.className = "message-error";
+        return;
+    }
+
     try {
-        const { fullName, email, phone } = getProfileDetails();
         registrationInProgress = true;
-        recoverButton.disabled = true;
-        message.textContent = "Repairing your Firestore profile...";
+        verifyPhoneButton.disabled = true;
+        message.textContent = "Verifying your phone and saving your profile...";
         message.className = "";
 
-        await recoverUserProfile(fullName, email, phone);
+        await confirmProfilePhoneVerification(
+            phoneVerificationChallenge,
+            phoneCodeInput.value
+        );
+        await recoverUserProfile(
+            pendingProfileDetails.fullName,
+            pendingProfileDetails.email
+        );
+        localStorage.removeItem(pendingPhoneVerificationKey);
         message.textContent = "Your account profile is ready. Redirecting to your dashboard...";
         window.location.replace("dashboard.html");
     } catch (error) {
@@ -242,7 +337,51 @@ document.getElementById("recoverProfileBtn").addEventListener("click", async () 
         message.className = "message-error";
     } finally {
         registrationInProgress = false;
-        recoverButton.disabled = false;
+        verifyPhoneButton.disabled = false;
+    }
+});
+
+resendPhoneButton.addEventListener("click", async () => {
+    if (!pendingProfileDetails || resendPhoneButton.disabled) {
+        return;
+    }
+
+    resendPhoneButton.disabled = true;
+    try {
+        await startPendingRegistration(pendingProfileDetails);
+    } catch (error) {
+        logRegistrationError(error);
+        message.textContent = getRegistrationErrorMessage(error);
+        message.className = "message-error";
+    } finally {
+        resendPhoneButton.disabled = false;
+    }
+});
+
+recoveryButton.addEventListener("click", async () => {
+    try {
+        const { fullName, email, phone } = getProfileDetails();
+        registrationInProgress = true;
+        recoveryButton.disabled = true;
+
+        if (localStorage.getItem(pendingPhoneVerificationKey) === auth.currentUser?.uid
+            && !auth.currentUser.phoneNumber) {
+            await startPendingRegistration({ fullName, email, phone });
+            return;
+        }
+
+        message.textContent = "Repairing your profile using its verified Firebase phone...";
+        message.className = "";
+        await recoverUserProfile(fullName, email);
+        localStorage.removeItem(pendingPhoneVerificationKey);
+        window.location.replace("dashboard.html");
+    } catch (error) {
+        logRegistrationError(error);
+        message.textContent = getRegistrationErrorMessage(error);
+        message.className = "message-error";
+    } finally {
+        registrationInProgress = false;
+        recoveryButton.disabled = false;
     }
 });
 </script>
