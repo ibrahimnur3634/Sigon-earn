@@ -100,6 +100,14 @@ function profileReadError(error) {
     return wrappedError;
 }
 
+function missingUserProfileError() {
+    const error = new Error(
+        "Your Firebase account is authenticated, but its Firestore profile is missing."
+    );
+    error.code = "app/missing-user-profile";
+    return error;
+}
+
 function firestoreErrorCode(error) {
     const code = error.code || "unknown";
     return code.startsWith("firestore/") ? code : `firestore/${code}`;
@@ -247,13 +255,7 @@ export async function loginUser(email, password) {
             firebaseCode: error.code || "unknown",
             stage: "profile-read"
         });
-        await signOut(auth);
-        const profileError = new Error(
-            "Unable to load your account profile. Check Firestore access and try again.",
-            { cause: error }
-        );
-        profileError.code = firestoreErrorCode(error);
-        throw profileError;
+        throw profileReadError(error);
     }
 
     if (!profile.exists()) {
@@ -262,12 +264,22 @@ export async function loginUser(email, password) {
             stage: "profile-read",
             outcome: "not-found"
         });
-        await signOut(auth);
-        const missingProfileError = new Error(
-            "Your account is signed in, but its profile is missing. Open registration and submit your details with the same email and password to repair it."
-        );
-        missingProfileError.code = "app/missing-user-profile";
-        throw missingProfileError;
+        const fullName = user.displayName?.trim() || "";
+        const phoneNumber = typeof user.phoneNumber === "string"
+            && /^\+254[17]\d{8}$/.test(user.phoneNumber)
+            ? user.phoneNumber
+            : "";
+
+        if (fullName.length >= 2 && fullName.length <= 100 && phoneNumber) {
+            await ensureUserProfile(
+                user,
+                fullName,
+                user.email || email.trim().toLowerCase(),
+                phoneNumber
+            );
+        } else {
+            throw missingUserProfileError();
+        }
     }
 
     return user;

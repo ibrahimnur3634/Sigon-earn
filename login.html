@@ -46,33 +46,64 @@
 
         </form>
 
+        <section id="profileRecoverySection" hidden aria-labelledby="profileRecoveryTitle">
+            <h2 id="profileRecoveryTitle">Recover your account profile</h2>
+            <p id="profileRecoveryInstructions" class="subtitle">
+                Your Firebase account is authenticated, but its profile is missing.
+            </p>
+            <p>Signed in as <strong id="profileRecoveryEmail"></strong></p>
+            <form id="profileRecoveryForm">
+                <label for="recoveryFullName">Full Name</label>
+                <input type="text" id="recoveryFullName" autocomplete="name" maxlength="100" required>
+
+                <label for="recoveryPhone">Phone Number</label>
+                <input type="tel" id="recoveryPhone" placeholder="+2547XXXXXXXX" autocomplete="tel" inputmode="tel" required>
+
+                <button type="submit" id="recoverProfileBtn">Repair Profile and Continue</button>
+            </form>
+            <button type="button" id="useAnotherAccountBtn">Use a different account</button>
+        </section>
+
         <p id="message" role="status" aria-live="polite"></p>
-        <p class="login-link" id="repairProfileLink" hidden>
-            <a href="register.html">Repair your account profile</a>
-        </p>
 
-        <p class="login-link">
-            <a href="forgot-password.html">Forgot Password?</a>
-        </p>
+        <div id="loginLinks">
+            <p class="login-link">
+                <a href="forgot-password.html">Forgot Password?</a>
+            </p>
 
-        <p class="login-link">
-            Don't have an account?
-            <a href="register.html">Create Account</a>
-        </p>
+            <p class="login-link">
+                Don't have an account?
+                <a href="register.html">Create Account</a>
+            </p>
+        </div>
 
     </div>
 </div>
 
 <script type="module">
 
-import { auth, loginUser, onAuthStateChanged } from "./firebase.js";
+import {
+    auth,
+    getUserProfile,
+    loginUser,
+    logoutUser,
+    onAuthStateChanged,
+    recoverUserProfile
+} from "./firebase.js";
 import { attachPasswordToggles } from "./password-tools.js";
 
 const form = document.getElementById("loginForm");
+const recoverySection = document.getElementById("profileRecoverySection");
+const recoveryForm = document.getElementById("profileRecoveryForm");
+const recoveryName = document.getElementById("recoveryFullName");
+const recoveryPhone = document.getElementById("recoveryPhone");
+const recoveryButton = document.getElementById("recoverProfileBtn");
+const loginLinks = document.getElementById("loginLinks");
 attachPasswordToggles(form);
 const message = document.getElementById("message");
 const button = document.getElementById("loginBtn");
 let loginInProgress = false;
+let profileRecoveryActive = false;
 
 function getLoginErrorMessage(error) {
     const messages = {
@@ -84,24 +115,84 @@ function getLoginErrorMessage(error) {
         "auth/operation-not-allowed": "Email and password sign-in is disabled in Firebase Authentication settings.",
         "auth/too-many-requests": "Too many attempts. Please wait and try again.",
         "auth/network-request-failed": "Network error. Check your connection and try again.",
-        "firestore/permission-denied": "Unable to read your profile because Firestore denied access. Ask support to check the deployed Firestore rules.",
+        "firestore/permission-denied": "You are authenticated, but Firestore denied profile access. Ask the administrator to check the deployed Firestore rules.",
         "firestore/not-found": "The Firestore database is missing. Create the project's Cloud Firestore database in Firebase Console.",
         "firestore/unavailable": "Network error while loading your profile. Check your connection and try again.",
-        "app/missing-user-profile": "Your account is valid, but its profile needs repair. Use registration with the same email and password to recover it."
+        "firestore/failed-precondition": "Firestore is not ready to save this profile. Ask the administrator to check the database configuration.",
+        "firestore/invalid-argument": "Firestore rejected the profile details. Check the name and Kenyan phone number.",
+        "app/missing-user-profile": "Your account is authenticated. Complete the profile details below to continue."
     };
 
+    if (error.registrationStage === "profile" || error.code?.startsWith("firestore/")) {
+        return messages[error.code]
+            || `Your account is authenticated, but its profile could not be loaded or saved (${error.code || "unknown Firestore error"}).`;
+    }
     return messages[error.code] || error.message || "Unable to log in. Please try again.";
 }
 
-onAuthStateChanged(auth, (user) => {
-    if (user && !loginInProgress) {
-        window.location.replace("dashboard.html");
+function showProfileRecovery(user, error) {
+    profileRecoveryActive = true;
+    form.hidden = true;
+    loginLinks.hidden = true;
+    recoverySection.hidden = false;
+    recoveryName.value = user.displayName || "";
+    recoveryPhone.value = user.phoneNumber || "";
+    document.getElementById("profileRecoveryEmail").textContent = user.email || "Email unavailable";
+    document.getElementById("profileRecoveryInstructions").textContent = error
+        ? getLoginErrorMessage(error)
+        : "Your existing Firebase account is authenticated. Confirm or complete the details below to recreate its missing profile.";
+    message.textContent = "";
+    message.className = "";
+    recoveryName.focus();
+}
+
+onAuthStateChanged(auth, async (user) => {
+    if (!user) {
+        if (!loginInProgress && profileRecoveryActive) {
+            profileRecoveryActive = false;
+            recoverySection.hidden = true;
+            form.hidden = false;
+            loginLinks.hidden = false;
+        }
+        return;
+    }
+    if (loginInProgress || profileRecoveryActive) {
+        return;
+    }
+
+    try {
+        const profile = await getUserProfile(user.uid);
+        if (loginInProgress || profileRecoveryActive || auth.currentUser?.uid !== user.uid) {
+            return;
+        }
+        if (profile.exists()) {
+            window.location.replace("dashboard.html");
+        } else {
+            showProfileRecovery(user);
+        }
+    } catch (error) {
+        console.error("Checking the signed-in user's profile failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "profile-read"
+        });
+        if (loginInProgress || profileRecoveryActive || auth.currentUser?.uid !== user.uid) {
+            return;
+        }
+        showProfileRecovery(user, {
+            code: error.code?.startsWith("firestore/")
+                ? error.code
+                : `firestore/${error.code || "unknown"}`,
+            registrationStage: "profile"
+        });
     }
 });
 
 form.addEventListener("submit", async (e) => {
 
     e.preventDefault();
+    if (loginInProgress || profileRecoveryActive) {
+        return;
+    }
 
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
@@ -128,13 +219,21 @@ form.addEventListener("submit", async (e) => {
                 ? "profile-read"
                 : "authentication"
         });
-        message.textContent = getLoginErrorMessage(error);
-        message.className = "message-error";
-        const repairProfileLink = document.getElementById("repairProfileLink");
-        repairProfileLink.hidden = error.code !== "app/missing-user-profile";
-        if (!repairProfileLink.hidden) {
-            repairProfileLink.querySelector("a").href =
-                `register.html?email=${encodeURIComponent(email)}`;
+        if (error.code === "app/missing-user-profile"
+            || error.registrationStage === "profile"
+            || error.code?.startsWith("firestore/")) {
+            if (auth.currentUser) {
+                showProfileRecovery(
+                    auth.currentUser,
+                    error.code === "app/missing-user-profile" ? null : error
+                );
+            } else {
+                message.textContent = getLoginErrorMessage(error);
+                message.className = "message-error";
+            }
+        } else {
+            message.textContent = getLoginErrorMessage(error);
+            message.className = "message-error";
         }
 
     } finally {
@@ -145,6 +244,76 @@ form.addEventListener("submit", async (e) => {
 
     }
 
+});
+
+recoveryForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (recoveryButton.disabled) {
+        return;
+    }
+
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+        profileRecoveryActive = false;
+        recoverySection.hidden = true;
+        form.hidden = false;
+        loginLinks.hidden = false;
+        message.textContent = "Your sign-in session expired. Log in again to recover your profile.";
+        message.className = "message-error";
+        return;
+    }
+
+    const fullName = recoveryName.value.trim();
+    if (fullName.length < 2 || fullName.length > 100) {
+        message.textContent = "Enter a name between 2 and 100 characters.";
+        message.className = "message-error";
+        recoveryName.focus();
+        return;
+    }
+
+    recoveryButton.disabled = true;
+    recoveryButton.textContent = "Repairing Profile...";
+    message.textContent = "Saving your profile to your existing Firebase UID...";
+    message.className = "";
+    try {
+        await recoverUserProfile(fullName, user.email, recoveryPhone.value.trim());
+        message.textContent = "Your profile is repaired. Redirecting to your dashboard...";
+        message.className = "message-success";
+        window.location.replace("dashboard.html");
+    } catch (error) {
+        console.error("Account profile recovery failed.", {
+            firebaseCode: error.code || "unknown",
+            stage: "profile-recovery"
+        });
+        message.textContent = getLoginErrorMessage(error);
+        message.className = "message-error";
+    } finally {
+        recoveryButton.disabled = false;
+        recoveryButton.textContent = "Repair Profile and Continue";
+    }
+});
+
+document.getElementById("useAnotherAccountBtn").addEventListener("click", async () => {
+    const switchButton = document.getElementById("useAnotherAccountBtn");
+    switchButton.disabled = true;
+    try {
+        await logoutUser();
+        profileRecoveryActive = false;
+        recoverySection.hidden = true;
+        form.hidden = false;
+        loginLinks.hidden = false;
+        document.getElementById("password").value = "";
+        message.textContent = "";
+        message.className = "";
+    } catch (error) {
+        console.error("Signing out before changing accounts failed.", {
+            firebaseCode: error.code || "unknown"
+        });
+        message.textContent = "Unable to sign out. Please try again.";
+        message.className = "message-error";
+    } finally {
+        switchButton.disabled = false;
+    }
 });
 
 </script>
